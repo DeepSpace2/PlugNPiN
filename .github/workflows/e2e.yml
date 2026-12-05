@@ -45,8 +45,11 @@ jobs:
           fi
           printf 'ADGUARD_HOME_IMAGE_TAG=%s\nNPM_IMAGE_TAG=%s\nPIHOLE_IMAGE_TAG=%s\n' \
             "$ADGUARD_HOME_IMAGE_TAG" "$NPM_IMAGE_TAG" "$PIHOLE_IMAGE_TAG" > .env.test
-          mkdir -p npm-data/data npm-data/letsencrypt adguardhome-data/conf
+          mkdir -p npm-data/data npm-data/letsencrypt
 
       - name: Run E2E tests
         working-directory: e2e_tests
+        env:
+          NPM_INITIAL_ADMIN_EMAIL: ${{ secrets.NPM_INITIAL_ADMIN_EMAIL }}
+          NPM_INITIAL_ADMIN_PASSWORD: ${{ secrets.NPM_INITIAL_ADMIN_PASSWORD }}
         run: go test -tags=e2e -v
