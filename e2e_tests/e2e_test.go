@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -30,9 +31,11 @@ import (
 )
 
 type config struct {
-	AdguardHomeTag string `env:"ADGUARD_HOME_IMAGE_TAG,required,notEmpty"`
-	NpmTag         string `env:"NPM_IMAGE_TAG,required,notEmpty"`
-	PiholeTag      string `env:"PIHOLE_IMAGE_TAG,required,notEmpty"`
+	AdguardHomeTag       string `env:"ADGUARD_HOME_IMAGE_TAG,required,notEmpty"`
+	NpmTag               string `env:"NPM_IMAGE_TAG,required,notEmpty"`
+	PiholeTag            string `env:"PIHOLE_IMAGE_TAG,required,notEmpty"`
+	NpmInitialAdminEmail string `env:"NPM_INITIAL_ADMIN_EMAIL,required,notEmpty"`
+	NpmInitialAdminPass  string `env:"NPM_INITIAL_ADMIN_PASSWORD,required,notEmpty"`
 }
 
 const (
@@ -72,11 +75,29 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-func getInfraContainers(conf *config, workingDir string) []Container {
+func createAdguardHomeConfig(t *testing.T) string {
+	t.Helper()
+
+	configDir := t.TempDir()
+	if err := os.Chmod(configDir, 0o755); err != nil {
+		t.Fatalf("Failed to set AdGuard Home config directory permissions: %v", err)
+	}
+	config := []byte("http:\n  address: 0.0.0.0:3000\nusers: []\n")
+	if err := os.WriteFile(filepath.Join(configDir, "AdGuardHome.yaml"), config, 0o600); err != nil {
+		t.Fatalf("Failed to write AdGuard Home config: %v", err)
+	}
+	return configDir
+}
+
+func getInfraContainers(conf *config, workingDir, adguardConfigDir string) []Container {
 	return []Container{
 		{
 			image: fmt.Sprintf("%s:%s", npmImage, conf.NpmTag),
 			name:  npmContainerName,
+			env: []string{
+				fmt.Sprintf("INITIAL_ADMIN_EMAIL=%s", conf.NpmInitialAdminEmail),
+				fmt.Sprintf("INITIAL_ADMIN_PASSWORD=%s", conf.NpmInitialAdminPass),
+			},
 			hostConfig: &containerApi.HostConfig{
 				Binds: []string{
 					fmt.Sprintf("%s/npm-data/data:/data", workingDir),
@@ -107,7 +128,7 @@ func getInfraContainers(conf *config, workingDir string) []Container {
 					nat.Port("3000/tcp"): []nat.PortBinding{{HostIP: "0.0.0.0", HostPort: ""}},
 				},
 				Binds: []string{
-					fmt.Sprintf("%s/adguardhome-data/conf:/opt/adguardhome/conf", workingDir),
+					fmt.Sprintf("%s:/opt/adguardhome/conf", adguardConfigDir),
 				},
 			},
 			exposedPort: nat.Port("3000/tcp"),
@@ -213,7 +234,7 @@ func startRequiredContainers(t *testing.T, ctx context.Context, dockerCli *docke
 	}
 }
 
-func setClients(t *testing.T, containers []Container) (*docker.Client, *pihole.Client, *npm.Client, *adguardhome.Client) {
+func setClients(t *testing.T, conf *config, containers []Container) (*docker.Client, *pihole.Client, *npm.Client, *adguardhome.Client) {
 	dockerClient, err := docker.NewClient("")
 	if err != nil {
 		t.Fatalf("Failed to create docker client: %v", err)
@@ -251,7 +272,7 @@ PiholeLoginLoop:
 		}
 	}
 
-	npmClient := npm.NewClient(npmURL, "a@a.com", "aaaaaaaa")
+	npmClient := npm.NewClient(npmURL, conf.NpmInitialAdminEmail, conf.NpmInitialAdminPass)
 	logger.Info("Waiting for Nginx Proxy Manager to be ready...")
 	npmLoginTimeout := time.After(60 * time.Second)
 	npmLoginTicker := time.NewTicker(3 * time.Second)
@@ -276,10 +297,10 @@ NPMLoginLoop:
 	return dockerClient, piholeClient, npmClient, adguardHomeClient
 }
 
-func setup(t *testing.T, ctx context.Context, dockerCli *dockerApi.Client, containers []Container) (*docker.Client, *pihole.Client, *npm.Client, *adguardhome.Client) {
+func setup(t *testing.T, ctx context.Context, dockerCli *dockerApi.Client, conf *config, containers []Container) (*docker.Client, *pihole.Client, *npm.Client, *adguardhome.Client) {
 	pullRequiredImages(t, ctx, dockerCli, containers)
 	startRequiredContainers(t, ctx, dockerCli, containers)
-	dockerClient, piholeClient, npmClient, adguardHomeClient := setClients(t, containers)
+	dockerClient, piholeClient, npmClient, adguardHomeClient := setClients(t, conf, containers)
 	return dockerClient, piholeClient, npmClient, adguardHomeClient
 }
 
@@ -331,7 +352,8 @@ func TestE2E(t *testing.T) {
 		t.Fatalf("Failed to get working directory: %v", err)
 	}
 
-	infraContainers := getInfraContainers(conf, workingDir)
+	adguardConfigDir := createAdguardHomeConfig(t)
+	infraContainers := getInfraContainers(conf, workingDir, adguardConfigDir)
 	testContainers := []Container{
 		{
 			image: testContainerImage,
@@ -371,7 +393,7 @@ func TestE2E(t *testing.T) {
 	}
 	containers := append(infraContainers, testContainers...)
 
-	dockerClient, piholeClient, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, containers)
+	dockerClient, piholeClient, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, conf, containers)
 
 	t.Cleanup(func() {
 		cleanup(dockerCli, containers, npmClient)
@@ -475,9 +497,10 @@ func TestE2E_CreateOnHealthy(t *testing.T) {
 		t.Fatalf("Failed to get working directory: %v", err)
 	}
 
-	infraContainers := getInfraContainers(conf, workingDir)
+	adguardConfigDir := createAdguardHomeConfig(t)
+	infraContainers := getInfraContainers(conf, workingDir, adguardConfigDir)
 
-	dockerClient, piholeClient, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, infraContainers)
+	dockerClient, piholeClient, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, conf, infraContainers)
 
 	t.Cleanup(func() {
 		cleanup(dockerCli, infraContainers, npmClient)
@@ -585,8 +608,9 @@ func TestE2E_CaseInsensitiveLabels_Events(t *testing.T) {
 	workingDir, err := os.Getwd()
 	require.NoError(t, err, "Failed to get working directory")
 
-	infraContainers := getInfraContainers(conf, workingDir)
-	dockerClient, _, npmClient, _ := setup(t, ctx, dockerCli, infraContainers)
+	adguardConfigDir := createAdguardHomeConfig(t)
+	infraContainers := getInfraContainers(conf, workingDir, adguardConfigDir)
+	dockerClient, _, npmClient, _ := setup(t, ctx, dockerCli, conf, infraContainers)
 	t.Cleanup(func() {
 		cleanup(dockerCli, infraContainers, npmClient)
 	})
@@ -671,9 +695,10 @@ func TestE2E_CreateOnHealthy_NoHealthcheck(t *testing.T) {
 		t.Fatalf("Failed to get working directory: %v", err)
 	}
 
-	infraContainers := getInfraContainers(conf, workingDir)
+	adguardConfigDir := createAdguardHomeConfig(t)
+	infraContainers := getInfraContainers(conf, workingDir, adguardConfigDir)
 
-	dockerClient, _, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, infraContainers)
+	dockerClient, _, npmClient, adguardHomeClient := setup(t, ctx, dockerCli, conf, infraContainers)
 
 	t.Cleanup(func() {
 		cleanup(dockerCli, infraContainers, npmClient)

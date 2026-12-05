@@ -1,0 +1,55 @@
+name: E2E Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      adguard_home_image_tag:
+        description: AdGuard Home image tag (leave blank to use the repository variable)
+        required: false
+        type: string
+      npm_image_tag:
+        description: Nginx Proxy Manager image tag (leave blank to use the repository variable)
+        required: false
+        type: string
+      pihole_image_tag:
+        description: Pi-hole image tag (leave blank to use the repository variable)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.4"
+
+      - name: Prepare E2E configuration and data directories
+        working-directory: e2e_tests
+        env:
+          ADGUARD_HOME_IMAGE_TAG: ${{ inputs.adguard_home_image_tag || vars.ADGUARD_HOME_IMAGE_TAG }}
+          NPM_IMAGE_TAG: ${{ inputs.npm_image_tag || vars.NPM_IMAGE_TAG }}
+          PIHOLE_IMAGE_TAG: ${{ inputs.pihole_image_tag || vars.PIHOLE_IMAGE_TAG }}
+        run: |
+          if [ -z "$ADGUARD_HOME_IMAGE_TAG" ] || [ -z "$NPM_IMAGE_TAG" ] || [ -z "$PIHOLE_IMAGE_TAG" ]; then
+            echo "All image tags must be supplied as workflow inputs or repository variables."
+            exit 1
+          fi
+          printf 'ADGUARD_HOME_IMAGE_TAG=%s\nNPM_IMAGE_TAG=%s\nPIHOLE_IMAGE_TAG=%s\n' \
+            "$ADGUARD_HOME_IMAGE_TAG" "$NPM_IMAGE_TAG" "$PIHOLE_IMAGE_TAG" > .env.test
+          mkdir -p npm-data/data npm-data/letsencrypt
+
+      - name: Run E2E tests
+        working-directory: e2e_tests
+        env:
+          NPM_INITIAL_ADMIN_EMAIL: ${{ secrets.NPM_INITIAL_ADMIN_EMAIL }}
+          NPM_INITIAL_ADMIN_PASSWORD: ${{ secrets.NPM_INITIAL_ADMIN_PASSWORD }}
+        run: go test -tags=e2e -v
