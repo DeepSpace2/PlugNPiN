@@ -7,9 +7,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
-  attestations: write
-  id-token: write
 
 jobs:
   changes:
@@ -29,6 +26,7 @@ jobs:
               - '.github/workflows/release.yml'
               - '.github/workflows/reusable-docker-build.yml'
               - '.github/workflows/reusable-pre-commit.yml'
+              - '.github/workflows/reusable-unittests.yml'
               - '.pre-commit-config.yaml'
               - 'pkg/**'
               - 'main.go'
@@ -52,6 +50,9 @@ jobs:
 
   build-image:
     needs: prepare-tags
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/reusable-docker-build.yml
     with:
       tags: ${{ needs.prepare-tags.outputs.tags }}
